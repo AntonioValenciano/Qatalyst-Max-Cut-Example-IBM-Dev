@@ -1,0 +1,93 @@
+QCentroid QAOA Max-Cut Solver (IBM Quantum) - Pseudocode
+========================================================
+
+FUNCTION run(input_data, solver_params, extra_arguments):
+
+    # 1. Load & validate problem data (sets + parameters)
+    validate_input_data_keys(input_data)                 # reject unknown keys
+    V, A, W_matrix, declared_E <- load_problem_data(input_data)
+                                                         # 'wij' absent -> unit weights (logged)
+    validate_graph(V, A, W_matrix)                       # symmetry, 0/1, zero diagonal, w >= 0
+    edges   <- build_edge_set(V, A, W_matrix)            # E = {(i,j): A_ij = 1, i < j}
+    IF declared_E given AND declared_E != |edges|: LOG mismatch, trust A
+    degrees <- compute_degrees(V, edges)                 # d_i = sum_j w_ij
+    W_total <- sum of all edge weights
+
+    # 2. Solver parameters (validated; omitted keys logged with their default)
+    validate_solver_params(solver_params)
+    reps, optimizer, maxiter, shots, seed,
+    backend_mode, backend_name, optimization_level,
+    enable_dynamical_decoupling, initial_point_strategy,
+    break_symmetry, compute_exact_reference, generate_plots
+        <- get_with_default(...) for each
+    VALIDATE ranges and allowed values (raise ValueError otherwise)
+
+    # 3. Traceability snapshot (always, excludes extra_arguments)
+    save_input_snapshot(input_data, solver_params) -> additional_output/input_used.json
+
+    # 4. Build the models
+    Q_matrix    <- build_qubo_matrix(V, edges, degrees)      # Q_ii = -d_i, Q_ij = w_ij
+    hamiltonian <- build_cost_hamiltonian(V, edges, W_total) # H = 0.5*sum w ZZ - W/2
+
+    # 5. QAOA execution (expensive step)
+    FUNCTION execute_qaoa(...):
+        ansatz <- QAOAAnsatz(cost_operator = hamiltonian, reps = reps); ansatz.measure_all()
+        IF backend_mode == "ibm":
+            creds   <- resolve_ibm_credentials(extra_arguments or environment)
+            service <- QiskitRuntimeService(creds)
+            backend <- service.backend(backend_name) OR service.least_busy(...)
+            isa_circuit <- preset_pass_manager(optimization_level, backend).run(ansatz)
+            OPEN Session(backend); sampler <- SamplerV2(session)
+                                   sampler.options.default_shots = shots
+                                   sampler.options.dynamical_decoupling.enable = flag
+        ELSE:
+            isa_circuit <- transpile(ansatz, basis_gates, optimization_level)
+            sampler     <- StatevectorSampler(default_shots = shots, seed = seed)
+
+        x0 <- build_initial_point(isa_circuit.parameters, reps, initial_point_strategy, rng)
+
+        FUNCTION objective(angles):
+            counts        <- sampler.run([(isa_circuit, angles)], shots).result() -> counts
+            expected_Q    <- average over counts of -cut_value(bitstring)
+            TRACK best bitstring seen so far (maximum cut)
+            APPEND (iteration, expected_Q, best_cut_so_far) to history
+            RETURN expected_Q
+
+        opt_result   <- scipy.optimize.minimize(objective, x0, method = optimizer,
+                                                options = {maxiter})
+        final_counts <- sampler.run([(isa_circuit, opt_result.x)], shots)
+        UPDATE best bitstring with final_counts
+        CLOSE Session (if open)
+        RETURN best_x, opt_result, history, final_counts, backend info, depth, timings
+
+    qaoa_result <- execute_qaoa(...)
+    IF qaoa_result.best_x is None: RAISE RuntimeError(actionable message)
+
+    # 6. Post-processing & evaluation
+    IF break_symmetry AND x_1 == 1: x <- 1 - x        # relabel partitions, cut unchanged
+    CutSize    <- cut_value(x, edges)
+    Q_x        <- -CutSize
+    Efficiency <- CutSize / W_total
+    V_A, V_B   <- build_partitions(V, x)
+    E_cut      <- build_cut_edges(x, edges)
+
+    # 7. Optional exact reference (brute force over 2^(V-1) partitions, V <= 20)
+    IF compute_exact_reference AND V <= 20:
+        exact_optimum, exact_assignment <- brute_force_optimum(V, edges)
+        approximation_ratio            <- CutSize / exact_optimum
+
+    LOG benchmark metrics: Q_x (lower better), CutSize and Efficiency (higher better)
+
+    # 8. Assets
+    save_metadata_json(metadata)                          -> metadata.json  (always)
+    IF generate_plots:
+        save_graph_partition_plot(...)                    -> graph_partition.png
+        save_qubo_matrix_plot(Q_matrix)                   -> qubo_matrix.png
+        save_convergence_plot(history, exact_optimum)     -> convergence.png
+        save_sample_distribution_plot(final_counts)       -> sample_distribution.png
+        save_solution_summary_plot(...)                   -> solution_summary.png
+
+    # 9. Schema-compliant output
+    RETURN { x, V_A, V_B, E_cut, Q_x, CutSize, Efficiency }
+
+END FUNCTION

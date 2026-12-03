@@ -1,0 +1,33 @@
+```mermaid
+flowchart TD
+    A["Start run"] --> B["validate_input_data_keys + load_problem_data (V, Aij, wij, E)"]
+    B --> C["validate_graph: symmetry, 0/1 entries, zero diagonal, w >= 0"]
+    C --> D["build_edge_set + compute_degrees + W_total"]
+    D --> E["validate_solver_params + get_with_default for each knob"]
+    E --> F{"Params in allowed ranges?"}
+    F -- no --> F2["Raise ValueError"]
+    F -- yes --> G["save_input_snapshot -> additional_output/input_used.json"]
+    G --> H["build_qubo_matrix (Qii = -di, Qij = wij)"]
+    H --> I["build_cost_hamiltonian (H = 0.5 sum w ZZ - W/2)"]
+    I --> J["QAOAAnsatz(cost_operator, reps) + measure_all"]
+    J --> K{"backend_mode"}
+    K -- local --> L1["transpile + StatevectorSampler(shots, seed)"]
+    K -- ibm --> L2["resolve_ibm_credentials -> QiskitRuntimeService -> backend -> preset pass manager -> Session + SamplerV2"]
+    L1 --> M["build_initial_point (ramp or random)"]
+    L2 --> M
+    M --> N["scipy minimize(objective = expected Q from sampled counts)"]
+    N --> O["Final sampling at optimal angles"]
+    O --> P{"Any bitstring measured?"}
+    P -- no --> P2["Raise RuntimeError"]
+    P -- yes --> Q["Select best bitstring; apply symmetry breaking x1 = 0 if enabled"]
+    Q --> R["Compute CutSize, Q_x, Efficiency, V_A, V_B, E_cut"]
+    R --> S{"compute_exact_reference and V <= 20?"}
+    S -- yes --> T["brute_force_optimum + approximation ratio"]
+    S -- no --> U
+    T --> U["save_metadata_json -> metadata.json"]
+    U --> V{"generate_plots?"}
+    V -- yes --> W["Save assets: graph_partition.png, qubo_matrix.png, convergence.png, sample_distribution.png, solution_summary.png"]
+    V -- no --> X
+    W --> X["Return output: x, V_A, V_B, E_cut, Q_x, CutSize, Efficiency"]
+    X --> Y["End run"]
+```
